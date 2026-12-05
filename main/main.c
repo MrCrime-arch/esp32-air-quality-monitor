@@ -37,16 +37,39 @@ static SSD1306_t dev; // OLED 设备句柄
 
 //环形缓冲区
 static sensor_ring_buf_t g_ring = {0};
+//后续的http接口
+static SemaphoreHandle_t g_ring_mutex;
 
-static void ring_buf_push(sensor_ring_buf_t *rb,const sensor_data_t *item){
+static void ring_buf_push(sensor_ring_buf_t *rb, const aqm_point_t *item){
     rb->buf[rb->head] = *item;
-    rb->head = (rb->head +1) % RING_BUF_LEN;
-    if(rb->count <RING_BUF_LEN){
+    rb->head = (rb->head + 1) % RING_BUF_LEN;
+    if (rb->count < RING_BUF_LEN) {
         rb->count++;
-    }else{
-        //缓冲区满时覆盖最旧数据，推进tail
-        rb->tail = (rb->tail +1)% RING_BUF_LEN;
+    } else {
+        rb->tail = (rb->tail + 1) % RING_BUF_LEN;
     }
+}
+
+// 读取快照：按时间从旧到新拷贝，最多 max_points 个，最近 minutes 分钟
+size_t ring_buf_snapshot(aqm_point_t *dst, size_t max_points, uint32_t minutes)
+{
+    if (dst == NULL || max_points == 0) return 0;
+
+    xSemaphoreTake(g_ring_mutex, portMAX_DELAY);
+
+    size_t n = g_ring.count;
+    if (minutes > 0 && n > (size_t)minutes) n = (size_t)minutes;
+    if (n > max_points) n = max_points;
+
+    size_t oldest = (g_ring.head + RING_BUF_LEN - g_ring.count) % RING_BUF_LEN;
+    size_t start  = (oldest + (g_ring.count - n)) % RING_BUF_LEN;
+
+    for (size_t i = 0; i < n; i++) {
+        dst[i] = g_ring.buf[(start + i) % RING_BUF_LEN];
+    }
+
+    xSemaphoreGive(g_ring_mutex);
+    return n;
 }
 
 
@@ -82,7 +105,7 @@ static void pms_collector_task(void *pvParameters){
             // --- SHT40 采样 ---
             float t = 0.0f, h = 0.0f;
             esp_err_t sht_err = sht40_read_data(&t, &h);
-            if(sht40_read_data(&t, &h) == ESP_OK){
+            if(sht_err == ESP_OK){
                 pkt.temperature = t;
                 pkt.humidity = h;
                 pkt.sht_valid = true;
@@ -181,8 +204,8 @@ static void ui_display_task(void *pvParameters){
     
     while(1){
         //从队列中接收数据包放入 pkt
-        //设置超时时间为10000ms。如果1s内没有收到新消息，就会进入else
-        if(xQueueReceive(g_ui_queue,&pkt,pdMS_TO_TICKS(1000)) == pdTRUE){
+        //设置超时时间为2000ms。采集周期约1.05s，2s超时避免误报
+        if(xQueueReceive(g_ui_queue,&pkt,pdMS_TO_TICKS(2000)) == pdTRUE){
             if(xSemaphoreTake(g_i2c_mutex,pdMS_TO_TICKS(300)) == pdTRUE){
                 //判断包数据的有效性，有效则刷新OLED显示
                 // --- 渲染 PM 数据 ---
@@ -241,7 +264,7 @@ static void ui_display_task(void *pvParameters){
         }
         else{
             //对应判断是否 1秒内难道数据判断失败处理
-            ESP_LOGW("UI_TASK", "上游数据源无响应 (超时 1000ms)");
+            ESP_LOGW("UI_TASK", "上游数据源无响应 (超时 2000ms)");
         }
     }
 }
@@ -253,17 +276,18 @@ static void data_agg_task(void *pvParameters){
 
     uint32_t win_start = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);      //记录当前程序运行时间
     uint32_t n_total = 0, n_pms=0,n_sht =0 ,n_scd =0;                               //有效数据个数
-    double sum_pm25=0.0,sum_temp=0.0,sum_hum=0.0,sum_co2=0.0;                       //数据总和，用于求平均值
+    double sum_pm25=0.0,sum_temp=0.0,sum_hum=0.0,sum_co2=0.0,sum_pm10 = 0.0;                       //数据总和，用于求平均值
+
 
     while(1){
-        //1s 之内能收到数据，则存入环形缓冲区并更新
-        if(xQueueReceive(g_raw_queue,&pkt,pdMS_TO_TICKS(1000)) == pdTRUE){
+        //2s 之内能收到数据，则累加并更新
+        if(xQueueReceive(g_raw_queue,&pkt,pdMS_TO_TICKS(2000)) == pdTRUE){
             //计算平均数据，
-            ring_buf_push(&g_ring,&pkt);
             n_total++;
 
             if(pkt.pms_valid){
                 sum_pm25 += pkt.pm2_5;
+                sum_pm10 += pkt.pm10;
                 n_pms++;
             }
             if(pkt.sht_valid){
@@ -289,28 +313,54 @@ static void data_agg_task(void *pvParameters){
                 .sample_count    = n_total,
                 .pms_ok_count    = n_pms,
                 .sht_ok_count    = n_sht,       //记录Co2数据数量，用于平均值计算
+                .scd_ok_count    = n_scd,       //记录Co2数据数量，用于平均值计算
                 .avg_pm2_5       = (n_pms > 0) ? (float)(sum_pm25 / n_pms) : 0.0f,
+                .avg_pm10 = (n_pms > 0) ? (float)(sum_pm10 / n_pms) : 0.0f,
                 .avg_temp        = (n_sht > 0) ? (float)(sum_temp / n_sht) : 0.0f,
                 .avg_hum         = (n_sht > 0) ? (float)(sum_hum  / n_sht) : 0.0f,
                 .avg_co2         = (n_scd > 0) ? (float)(sum_co2  / n_scd) : 0.0f,
             };
+            aqm_point_t pt = {
+                .uptime_s     = win_start / 1000U,
+                .co2_ppm      = (n_scd > 0) ? (uint16_t)(agg.avg_co2 + 0.5f) : 0xFFFF,
+                .pm2_5        = (n_pms > 0) ? (uint16_t)(agg.avg_pm2_5 + 0.5f) : 0xFFFF,
+                .pm10         = (n_pms > 0) ? (uint16_t)(agg.avg_pm10 + 0.5f) : 0xFFFF,
+                .temp_c_x100  = (n_sht > 0) ? (int16_t)(agg.avg_temp * 100.0f) : INT16_MIN,
+                .rh_x100      = (n_sht > 0) ? (uint16_t)(agg.avg_hum * 100.0f) : 0xFFFF,
+                .sample_count = (uint8_t)(n_total > 255U ? 255U : n_total),
+                .quality      = (uint8_t)((n_pms > 0 ? 0x01 : 0) |
+                                        (n_scd > 0 ? 0x02 : 0) |
+                                        (n_sht > 0 ? 0x04 : 0)),
+            };
+            xSemaphoreTake(g_ring_mutex, portMAX_DELAY);
+            ring_buf_push(&g_ring, &pt);
+            xSemaphoreGive(g_ring_mutex);
 
             //发送一下提示信息，表示完成一包样本
-            ESP_LOGI("AGG_1MIN",
-                     "[%lu ms] 样本:%lu | PM2.5均值:%.1f (%lu) | T:%.1fC H:%.1f%% (%lu) | CO2:%.0fppm (%lu) | 环存:%u",
-                     agg.window_start_ms, agg.sample_count,
-                     agg.avg_pm2_5, agg.pms_ok_count,
-                     agg.avg_temp, agg.avg_hum, agg.sht_ok_count,
-                     agg.avg_co2, agg.scd_ok_count,
-                     (unsigned)g_ring.count);
-
+           ESP_LOGI("AGG_1MIN",
+                "[%lu ms] 样本:%lu | PM2.5:%.1f(%lu) | T:%.1fC H:%.1f%%(%lu) | CO2:%.0f(%lu) | 环存:%u | pt(co2=%u,pm2.5=%u,q=0x%02x)",
+                (unsigned long)agg.window_start_ms,
+                (unsigned long)agg.sample_count,
+                agg.avg_pm2_5,
+                (unsigned long)agg.pms_ok_count,
+                agg.avg_temp,
+                agg.avg_hum,
+                (unsigned long)agg.sht_ok_count,
+                agg.avg_co2,
+                (unsigned long)agg.scd_ok_count,
+                (unsigned)g_ring.count,
+                (unsigned)pt.co2_ppm,
+                (unsigned)pt.pm2_5,
+                (unsigned)pt.quality);
             // 重置下一个 1 分钟窗口
-            win_start += AGG_WINDOW_MS;
+           win_start += AGG_WINDOW_MS;
             n_total = n_pms = n_sht = n_scd = 0;
-            sum_pm25 = sum_temp = sum_hum = sum_co2 = 0.0;
+            sum_pm25 = sum_pm10 = sum_temp = sum_hum = sum_co2 = 0.0;
         }
     }
 }
+
+
 
 void app_main(void)
 {
@@ -328,7 +378,7 @@ void app_main(void)
     ssd1306_display_text(&dev, 1, "Sensor Warming...", 17, false);
     ssd1306_display_text(&dev, 2, "Sensor Warming...", 17, false);
     ssd1306_display_text(&dev, 3, "Sensor Warming...", 17, false);
-
+    
     // 3. 初始化硬件底层驱动
     pms5003_uart_init();
     sht40_init(dev._i2c_bus_handle); // 传入 OLED 的 I2C 总线句柄
@@ -337,6 +387,11 @@ void app_main(void)
     // 4. 创建真正的两道队列管线，并检查它们
     g_raw_queue = xQueueCreate(16, sizeof(sensor_data_t));
     g_ui_queue  = xQueueCreate(1, sizeof(sensor_data_t));
+    g_ring_mutex = xSemaphoreCreateMutex();
+    if (g_ring_mutex == NULL) {
+        ESP_LOGE("MAIN", "内存不足，ring 互斥锁创建失败！");
+        return;
+    }
 
     if (g_raw_queue == NULL || g_ui_queue == NULL) {
         ESP_LOGE(TAG, "内存不足，数据队列创建失败！");
@@ -345,8 +400,8 @@ void app_main(void)
 
     // 5. 启动三大独立任务
     xTaskCreate(pms_collector_task, "collector_task", 4096, NULL, 5, NULL); // 任务 1：统一采集
-    xTaskCreate(data_agg_task,      "data_agg_task",  4096, NULL, 5, NULL); // 任务 2：1min 聚合与环存
-    xTaskCreate(ui_display_task,    "ui_display_task",4096, NULL, 5, NULL); // 任务 3：UI 刷新
+    xTaskCreate(data_agg_task,      "data_agg_task",  4096, NULL, 4, NULL); // 任务 2：1min 聚合与环存
+    xTaskCreate(ui_display_task,    "ui_display_task",4096, NULL, 3, NULL); // 任务 3：UI 刷新
 
     ESP_LOGI(TAG, "M2 系统多任务启动完成");
 }

@@ -32,11 +32,13 @@ esp_err_t sht40_init(i2c_master_bus_handle_t bus_handle) {
     i2c_device_config_t dev_cfg = {
         .dev_addr_length = I2C_ADDR_BIT_LEN_7,
         .device_address = SHT40_I2C_ADDR,
-        .scl_speed_hz = 100000 , // 400kHz 高速模式
+        .scl_speed_hz = 100000 , // 100kHz，与总线一致（调试期统一降速）
     };
 
     // 挂载到 OLED 所在的同一条总线上
     esp_err_t err = i2c_master_bus_add_device(bus_handle, &dev_cfg, &s_sht40_handle);
+    esp_err_t e = i2c_master_probe(bus_handle, SHT40_I2C_ADDR, 100);
+    ESP_LOGI(TAG, "SHT40 probe(0x44): %s", esp_err_to_name(e));
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "SHT40 挂载总线失败: %d", err);
         return err;
@@ -62,7 +64,7 @@ esp_err_t sht40_read_data(float *temperature, float *humidity) {
         return err;
     }
 
-    // 2. 等待 10ms 物理采集
+    // 2. 等待 SHT40的物理采集 注：这里未必是一个固定的时间而是距离下一个tick
     vTaskDelay(pdMS_TO_TICKS(SHT40_MEASURE_WAIT_MS));
 
     // 3. 读取 6 字节数据 (新版 API: i2c_master_receive)

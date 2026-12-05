@@ -33,11 +33,13 @@ esp_err_t SCD40_init(i2c_master_bus_handle_t bus_handle){
     i2c_device_config_t dev_cfg = {
         .dev_addr_length = I2C_ADDR_BIT_LEN_7,
         .device_address = SCD40_I2C_ADDR,
-        .scl_speed_hz = 400000, // 400kHz 高速模式
+        .scl_speed_hz = 100000, // 100kHz，与总线一致（调试期统一降速）
     };
 
     // 挂载到 OLED 所在的同一条总线上
     esp_err_t err = i2c_master_bus_add_device(bus_handle, &dev_cfg, &s_scd40_handle);
+    esp_err_t e = i2c_master_probe(bus_handle, SCD40_I2C_ADDR, 100);
+    ESP_LOGI(TAG, "SCD40 probe(0x62): %s", esp_err_to_name(e));
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "SCD40 挂载总线失败: %d", err);
         return err;

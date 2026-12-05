@@ -3,3 +3,5 @@
 sdkconfig
 **/managed_components/
 dependencies.lock
+log.main.*.txt
+*.log

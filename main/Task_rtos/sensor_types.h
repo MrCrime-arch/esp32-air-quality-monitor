@@ -4,7 +4,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 
-#define RING_BUF_LEN    120 //环境缓冲容量
+#define RING_BUF_LEN    1440  // 24h × 60min，1 分钟 1 个点
 #define AGG_WINDOW_MS   60000 //1 分钟聚合窗口
 
 //数据状态区分枚举
@@ -36,7 +36,7 @@ typedef struct {
     sensor_health_t scd_health;     //SCD数据状态位
 } sensor_data_t;
 
-// 1 分钟聚合结果结构体（可在后续头文件中复用）
+// 1 分钟聚合结果（日志/调试用）
 typedef struct {
     uint32_t window_start_ms;
     uint32_t sample_count;
@@ -44,17 +44,30 @@ typedef struct {
     uint32_t sht_ok_count;
     uint32_t scd_ok_count;
     float    avg_pm2_5;
+    float    avg_pm10;
     float    avg_temp;
     float    avg_hum;
     float    avg_co2;
 } min_agg_t;
 
-//环形缓冲区结构体
+// 环形缓冲区里存的“1 分钟点”，16 字节
 typedef struct {
-    sensor_data_t buf[RING_BUF_LEN];
-    size_t head;        //下一个写入位置
-    size_t tail;        //最旧数据位置
-    size_t count;       //当前有效元素个数
+    uint32_t uptime_s;      // 设备运行秒数（win_start / 1000）
+    uint16_t co2_ppm;       // 0xFFFF = 无效
+    uint16_t pm2_5;         // 0xFFFF = 无效
+    uint16_t pm10;          // 0xFFFF = 无效
+    int16_t  temp_c_x100;   // 20.85°C -> 2085；INT16_MIN = 无效
+    uint16_t rh_x100;       // 68.10% -> 6810；0xFFFF = 无效
+    uint8_t  sample_count;  // 本分钟样本数（0-60，最大 255）
+    uint8_t  quality;       // bit0 PM, bit1 CO2, bit2 TH
+} aqm_point_t;
+
+// 环形缓冲区：存 1 分钟点，1440 点 = 24h
+typedef struct {
+    aqm_point_t buf[RING_BUF_LEN];
+    size_t head;        // 下一个写入位置
+    size_t tail;        // 最旧数据位置
+    size_t count;       // 当前有效元素个数
 } sensor_ring_buf_t;
 
 
