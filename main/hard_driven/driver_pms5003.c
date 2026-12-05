@@ -18,9 +18,10 @@ void pms5003_uart_init(void)
     };
     
     // 安装驱动并配置引脚
-    ESP_ERROR_CHECK(uart_param_config(PMS_UART_PORT, &uart_config));
-    ESP_ERROR_CHECK(uart_set_pin(PMS_UART_PORT, PMS_TX_PIN, PMS_RX_PIN, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE));
-    ESP_ERROR_CHECK(uart_driver_install(PMS_UART_PORT, 256, 0, 0, NULL, 0));
+    ESP_ERROR_CHECK(uart_param_config(PMS_UART_PORT, &uart_config));        // 1. 将配置写入寄存器
+    //2. 把内部串口引擎和外部物理引脚（比如 GPIO 17 和 18）连起来
+    ESP_ERROR_CHECK(uart_set_pin(PMS_UART_PORT, PMS_TX_PIN, PMS_RX_PIN, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE));       
+    ESP_ERROR_CHECK(uart_driver_install(PMS_UART_PORT, 256, 0, 0, NULL, 0));        //在内存里开辟一个256字节的缓冲区
     
     ESP_LOGI(TAG, "PMS5003 UART 初始化成功 (TX: GPIO%d, RX: GPIO%d)", PMS_TX_PIN, PMS_RX_PIN);
 }
@@ -57,7 +58,7 @@ bool pms5003_parse_data(uint8_t *buf, pms_data_t *out_data)
     return true;
 }
 
-// 读取数据
+// 读取数据+状态机
 bool pms5003_read_frame(pms_data_t *out_data, uint32_t timeout_ms) {
     uint8_t byte = 0;
     TickType_t start_tick = xTaskGetTickCount();
