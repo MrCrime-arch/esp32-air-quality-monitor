@@ -23,6 +23,13 @@ static uint8_t scd40_crc8(const uint8_t *data, int len) {
     return crc;
 }
 
+esp_err_t scd40_start_measurement(void)
+{
+    if (s_scd40_handle == NULL) return ESP_ERR_INVALID_STATE;
+    uint8_t cmd[2] = {0x21, 0xb1};
+    return i2c_master_transmit(s_scd40_handle, cmd, 2, 100);
+}
+
 //1.CD40初始化函数
 esp_err_t SCD40_init(i2c_master_bus_handle_t bus_handle){
     if (bus_handle == NULL) {

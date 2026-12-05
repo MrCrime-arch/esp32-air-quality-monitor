@@ -33,5 +33,7 @@ esp_err_t scd40_get_data_ready_status(bool *is_ready);
 
 esp_err_t scd40_wait_data_ready(uint32_t timeout_ms);
 
+esp_err_t scd40_start_measurement(void);
+
 
 #endif

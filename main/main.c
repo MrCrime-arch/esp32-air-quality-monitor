@@ -16,6 +16,7 @@
 
 //结构体头文件
 #include <sensor_types.h>
+#include "app_state.h"
 
 #define PMS_UART_PORT      UART_NUM_1        //串口1，发送至屏幕
 #define PMS_BAUD_RATE     9600              //PMS_uart波特率
@@ -81,6 +82,8 @@ static void pms_collector_task(void *pvParameters){
     uint32_t last_co2_ms = 0;               //最近一次co2数据的时间戳
     bool has_last_co2 = false;              //最近一次co2数据的有效性
     const uint32_t CO2_STALE_MS = 15000;    //15秒内未更新CO2数据判定超时
+    static uint32_t scd_comm_fail = 0;
+    static uint32_t last_scd_retry_ms = 0;
 
     while(1){
         sensor_data_t pkt={0};          //2.创建包
@@ -118,6 +121,23 @@ static void pms_collector_task(void *pvParameters){
              // --- SCD40 状态机与采样 ---
             bool scd_ready = false;
             esp_err_t status_err = scd40_get_data_ready_status(&scd_ready);
+
+            // 触发重初始化：I2C 不通，或曾经有数据但已过期（周期测量配置丢失）
+            bool scd_lost = has_last_co2 &&
+                            ((pkt.timestamp_ms - last_co2_ms) > CO2_STALE_MS);
+            bool scd_fault = (status_err != ESP_OK) || scd_lost;
+
+            if (scd_fault) {
+                scd_comm_fail++;
+                if (scd_comm_fail >= 3 &&
+                    (pkt.timestamp_ms - last_scd_retry_ms) >= 10000) {   // 5s -> 10s
+                    last_scd_retry_ms = pkt.timestamp_ms;
+                    esp_err_t e = scd40_start_measurement();
+                    ESP_LOGW("COLLECT", "SCD40 re-start: %s", esp_err_to_name(e));
+                }
+            } else {
+                scd_comm_fail = 0;
+            }
             //确认SCD40数据准备完毕且CRC校验正确，那就采集数据
             if(status_err == ESP_OK && scd_ready ){
                 //状态1.数据就绪，发起正是读取
@@ -253,6 +273,36 @@ static void ui_display_task(void *pvParameters){
                     }
                 }
 
+                //============数据的有效性判定==============//
+                dev_state_t st = app_state_get();
+                uint8_t bad = app_state_bad_mask();
+                char badbuf[16];
+                app_state_bad_names(bad, badbuf, sizeof(badbuf));
+
+                switch (st) {
+                case DEV_RUN:
+                    snprintf(line_buf, sizeof(line_buf), "STATE: RUN");
+                    break;
+                case DEV_INIT:
+                    snprintf(line_buf, sizeof(line_buf), "STATE: INIT");
+                    break;
+                case DEV_DEGRADED:
+                    if (bad == 0) {
+                        snprintf(line_buf, sizeof(line_buf), "RECOVERING...");
+                    } else {
+                        snprintf(line_buf, sizeof(line_buf), "DEGRADED:%s", badbuf);
+                    }
+                    break;
+                case DEV_ERROR:
+                    snprintf(line_buf, sizeof(line_buf), "STATE: ERROR");
+                    break;
+                default:
+                    snprintf(line_buf, sizeof(line_buf), "STATE: ?");
+                    break;
+                }
+                ssd1306_display_text(&dev, 5, line_buf, strlen(line_buf), false);
+
+                //底部提示信息
                 snprintf(line_buf, sizeof(line_buf), "Seq:%-6lu OK   ", pkt.seq);
                 ssd1306_display_text(&dev, 6, line_buf, strlen(line_buf), false); 
                 xSemaphoreGive(g_i2c_mutex);        //解锁，释放I2C给任务一
@@ -282,6 +332,7 @@ static void data_agg_task(void *pvParameters){
     while(1){
         //2s 之内能收到数据，则累加并更新
         if(xQueueReceive(g_raw_queue,&pkt,pdMS_TO_TICKS(2000)) == pdTRUE){
+            app_state_update(&pkt);       // 新增：每个包更新一次设备状态
             //计算平均数据，
             n_total++;
 
@@ -383,6 +434,8 @@ void app_main(void)
     pms5003_uart_init();
     sht40_init(dev._i2c_bus_handle); // 传入 OLED 的 I2C 总线句柄
     SCD40_init(dev._i2c_bus_handle); // 同样挂载在 OLED 同一组 I2C 总线上
+
+    app_state_init();
 
     // 4. 创建真正的两道队列管线，并检查它们
     g_raw_queue = xQueueCreate(16, sizeof(sensor_data_t));
