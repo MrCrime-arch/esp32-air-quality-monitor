@@ -17,6 +17,8 @@
 //结构体头文件
 #include <sensor_types.h>
 #include "app_state.h"
+#include "app_ringbuf.h"
+#include "net_server.h"
 
 #define PMS_UART_PORT      UART_NUM_1        //串口1，发送至屏幕
 #define PMS_BAUD_RATE     9600              //PMS_uart波特率
@@ -35,44 +37,6 @@ static SemaphoreHandle_t g_i2c_mutex = NULL;
 
 // I2C 总线与 OLED 句柄
 static SSD1306_t dev; // OLED 设备句柄
-
-//环形缓冲区
-static sensor_ring_buf_t g_ring = {0};
-//后续的http接口
-static SemaphoreHandle_t g_ring_mutex;
-
-static void ring_buf_push(sensor_ring_buf_t *rb, const aqm_point_t *item){
-    rb->buf[rb->head] = *item;
-    rb->head = (rb->head + 1) % RING_BUF_LEN;
-    if (rb->count < RING_BUF_LEN) {
-        rb->count++;
-    } else {
-        rb->tail = (rb->tail + 1) % RING_BUF_LEN;
-    }
-}
-
-// 读取快照：按时间从旧到新拷贝，最多 max_points 个，最近 minutes 分钟
-size_t ring_buf_snapshot(aqm_point_t *dst, size_t max_points, uint32_t minutes)
-{
-    if (dst == NULL || max_points == 0) return 0;
-
-    xSemaphoreTake(g_ring_mutex, portMAX_DELAY);
-
-    size_t n = g_ring.count;
-    if (minutes > 0 && n > (size_t)minutes) n = (size_t)minutes;
-    if (n > max_points) n = max_points;
-
-    size_t oldest = (g_ring.head + RING_BUF_LEN - g_ring.count) % RING_BUF_LEN;
-    size_t start  = (oldest + (g_ring.count - n)) % RING_BUF_LEN;
-
-    for (size_t i = 0; i < n; i++) {
-        dst[i] = g_ring.buf[(start + i) % RING_BUF_LEN];
-    }
-
-    xSemaphoreGive(g_ring_mutex);
-    return n;
-}
-
 
 //任务1：统一采集PMS5003、SHT40、SCD40
 static void pms_collector_task(void *pvParameters){
@@ -333,6 +297,7 @@ static void data_agg_task(void *pvParameters){
         //2s 之内能收到数据，则累加并更新
         if(xQueueReceive(g_raw_queue,&pkt,pdMS_TO_TICKS(2000)) == pdTRUE){
             app_state_update(&pkt);       // 新增：每个包更新一次设备状态
+            net_server_update_latest(&pkt);   // 新增：给 /api/now 用
             //计算平均数据，
             n_total++;
 
@@ -383,9 +348,7 @@ static void data_agg_task(void *pvParameters){
                                         (n_scd > 0 ? 0x02 : 0) |
                                         (n_sht > 0 ? 0x04 : 0)),
             };
-            xSemaphoreTake(g_ring_mutex, portMAX_DELAY);
-            ring_buf_push(&g_ring, &pt);
-            xSemaphoreGive(g_ring_mutex);
+            ring_buf_push(&pt);
 
             //发送一下提示信息，表示完成一包样本
            ESP_LOGI("AGG_1MIN",
@@ -399,7 +362,7 @@ static void data_agg_task(void *pvParameters){
                 (unsigned long)agg.sht_ok_count,
                 agg.avg_co2,
                 (unsigned long)agg.scd_ok_count,
-                (unsigned)g_ring.count,
+                (unsigned)ring_buf_count(),
                 (unsigned)pt.co2_ppm,
                 (unsigned)pt.pm2_5,
                 (unsigned)pt.quality);
@@ -436,15 +399,12 @@ void app_main(void)
     SCD40_init(dev._i2c_bus_handle); // 同样挂载在 OLED 同一组 I2C 总线上
 
     app_state_init();
+    ring_buf_init();   
+    net_server_init();
 
     // 4. 创建真正的两道队列管线，并检查它们
     g_raw_queue = xQueueCreate(16, sizeof(sensor_data_t));
     g_ui_queue  = xQueueCreate(1, sizeof(sensor_data_t));
-    g_ring_mutex = xSemaphoreCreateMutex();
-    if (g_ring_mutex == NULL) {
-        ESP_LOGE("MAIN", "内存不足，ring 互斥锁创建失败！");
-        return;
-    }
 
     if (g_raw_queue == NULL || g_ui_queue == NULL) {
         ESP_LOGE(TAG, "内存不足，数据队列创建失败！");
@@ -457,4 +417,5 @@ void app_main(void)
     xTaskCreate(ui_display_task,    "ui_display_task",4096, NULL, 3, NULL); // 任务 3：UI 刷新
 
     ESP_LOGI(TAG, "M2 系统多任务启动完成");
+    net_server_start();   // 连 WiFi + 启动 HTTP；会阻塞等待连接结果
 }

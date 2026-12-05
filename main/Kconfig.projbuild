@@ -1,0 +1,19 @@
+menu "AQM WiFi 配置"
+
+    config AQM_WIFI_SSID
+        string "WiFi SSID"
+        default ""
+        help
+            ESP32-S3 只支持 2.4GHz WiFi。
+            填 5GHz 的 SSID 会一直连不上。
+            这个值会写进 sdkconfig（已被 .gitignore 忽略），不会进 git。
+
+    config AQM_WIFI_PASSWORD
+        string "WiFi 密码"
+        default ""
+        help
+            WPA2 密码。留空表示开放网络。
+            本项目默认 authmode 是 WPA2-PSK；如果是 WPA3-only 路由器，
+            需要把 net_server.c 里的 threshold.authmode 改成 WIFI_AUTH_WPA3_PSK。
+
+endmenu
