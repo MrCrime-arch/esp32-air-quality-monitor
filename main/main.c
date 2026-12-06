@@ -6,6 +6,7 @@
 #include "driver/gpio.h"
 #include <string.h>
 #include "esp_log.h"
+#include "esp_system.h"     // esp_get_free_heap_size / esp_reset_reason
 
 //硬件驱动头文件
 #include "ssd1306.h" // 引用 OLED 库
@@ -361,7 +362,7 @@ static void data_agg_task(void *pvParameters){
 
             //发送一下提示信息，表示完成一包样本
            ESP_LOGI("AGG_1MIN",
-                "[%lu ms] 样本:%lu | PM2.5:%.1f(%lu) | T:%.1fC H:%.1f%%(%lu) | CO2:%.0f(%lu) | 环存:%u | pt(co2=%u,pm2.5=%u,q=0x%02x)",
+                "[%lu ms] 样本:%lu | PM2.5:%.1f(%lu) | T:%.1fC H:%.1f%%(%lu) | CO2:%.0f(%lu) | 环存:%u | heap:%lu min:%lu | pt(co2=%u,pm2.5=%u,q=0x%02x)",
                 (unsigned long)agg.window_start_ms,
                 (unsigned long)agg.sample_count,
                 agg.avg_pm2_5,
@@ -372,6 +373,8 @@ static void data_agg_task(void *pvParameters){
                 agg.avg_co2,
                 (unsigned long)agg.scd_ok_count,
                 (unsigned)ring_buf_count(),
+                (unsigned long)esp_get_free_heap_size(),
+                (unsigned long)esp_get_minimum_free_heap_size(),
                 (unsigned)pt.co2_ppm,
                 (unsigned)pt.pm2_5,
                 (unsigned)pt.quality);
@@ -387,6 +390,10 @@ static void data_agg_task(void *pvParameters){
 
 void app_main(void)
 {
+    // 记录本次复位原因：1=power_on, 3=sw, 4=panic, 5=int_wdt, 6=task_wdt...
+    // 24h 测试里如果中间出现非 1 的原因，说明发生过意外重启。
+    ESP_LOGI(TAG, "reset reason: %d", (int)esp_reset_reason());
+
     // 1. 创建互斥锁，并检查互斥锁是否成功
     g_i2c_mutex = xSemaphoreCreateMutex();
     if (g_i2c_mutex == NULL) {
