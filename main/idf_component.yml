@@ -1,2 +1,5 @@
 dependencies:
   espressif/cjson: "^1.7.19"
+  # ESP-IDF v6 起 mdns 不在核心组件里，需要从组件管理器拉取。
+  # 1.15.1 要求 IDF >=5.0，兼容当前的 v6.1.1。
+  espressif/mdns: "^1.15.1"

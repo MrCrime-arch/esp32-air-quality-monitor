@@ -21,6 +21,7 @@
 #include "esp_event.h"
 #include "esp_http_server.h"
 #include "nvs_flash.h"
+#include "mdns.h"      // mDNS：让局域网用 http://aqm.local/ 访问
 #include "cJSON.h"
 
 #include "freertos/FreeRTOS.h"
@@ -31,6 +32,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <stdint.h>
+#include <stdio.h>     // snprintf
 
 static const char *TAG = "NET";
 
@@ -40,6 +42,11 @@ static const char *TAG = "NET";
 static SemaphoreHandle_t s_latest_mutex = NULL;
 static sensor_data_t s_latest;
 static bool s_has_latest = false;
+
+// 最近分配的 IPv4 字符串，OLED 开机前 15 秒会显示它。
+// 事件回调和 UI 任务之间只读/写这 16 字节；最坏情况是显示一帧半截 IP，
+// 下一帧就会恢复，不需要额外加锁。
+static char s_ip_str[16] = "0.0.0.0";
 
 // ======================= WiFi 事件 =======================
 static EventGroupHandle_t s_wifi_events = NULL;
@@ -77,6 +84,11 @@ void net_server_update_latest(const sensor_data_t *pkt)
     xSemaphoreGive(s_latest_mutex);
 }
 
+const char *net_server_ip_str(void)
+{
+    return s_ip_str;
+}
+
 // ======================= WiFi STA =======================
 
 /**
@@ -102,7 +114,9 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
         }
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         ip_event_got_ip_t *evt = (ip_event_got_ip_t *)data;
-        ESP_LOGI(TAG, "WiFi 已连接，IP: " IPSTR, IP2STR(&evt->ip_info.ip));
+        // 存一份给 OLED 显示；同时打日志方便调试。
+        snprintf(s_ip_str, sizeof(s_ip_str), IPSTR, IP2STR(&evt->ip_info.ip));
+        ESP_LOGI(TAG, "WiFi 已连接，IP: %s", s_ip_str);
         s_retry_count = 0;
         xEventGroupSetBits(s_wifi_events, WIFI_CONNECTED_BIT);
     }
@@ -177,6 +191,39 @@ static esp_err_t wifi_start_sta(void)
 
     ESP_LOGE(TAG, "WiFi 连接失败：检查 SSID/密码，以及路由器是否为 2.4GHz");
     return ESP_FAIL;
+}
+
+// ======================= mDNS =======================
+
+/**
+ * 启动 mDNS，让同一局域网可以用 http://aqm.local/ 访问。
+ *
+ * 失败只打日志、不中断：mDNS 依赖多播，部分企业/酒店网络会屏蔽；
+ * 这种情况下仍然可以用 IP 访问。
+ */
+static void start_mdns(void)
+{
+    esp_err_t err = mdns_init();
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "mDNS init 失败: %s", esp_err_to_name(err));
+        return;
+    }
+
+    err = mdns_hostname_set("aqm");
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "mDNS 主机名设置失败: %s", esp_err_to_name(err));
+        return;
+    }
+
+    mdns_instance_name_set("Air Quality Monitor");
+
+    err = mdns_service_add(NULL, "_http", "_tcp", 80, NULL, 0);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "mDNS HTTP 服务注册失败: %s", esp_err_to_name(err));
+        return;
+    }
+
+    ESP_LOGI(TAG, "mDNS: http://aqm.local/");
 }
 
 // ======================= JSON 辅助 =======================
@@ -289,6 +336,44 @@ static esp_err_t api_now_get(httpd_req_t *req)
  * 限制：一次最多 60 个点。目的是让 HTTP 任务栈和 JSON 分配可控。
  * 完整 1440 点（24h）以后用 chunked 响应分块发送，不在这里一次性拼完。
  */
+/**
+ * 把一个 1 分钟点序列化成一个 JSON 对象。
+ *
+ * 为什么不用 cJSON：
+ * - 1440 个点每个建一个 cJSON 对象会产生上千次小分配，堆碎片和耗时都不划算；
+ * - 字段都是数字/null，没有需要转义的字符串，snprintf 足够。
+ *
+ * @return snprintf 的返回值（不含 '\0'）；调用者要检查是否 >= len 以防截断。
+ */
+static int format_point_json(const aqm_point_t *p, char *buf, size_t len, bool first)
+{
+    char pm25[16], pm10[16], co2[16], temp[16], rh[16];
+
+    if (p->pm2_5 == INVALID_U16) snprintf(pm25, sizeof(pm25), "null");
+    else                         snprintf(pm25, sizeof(pm25), "%u", p->pm2_5);
+
+    if (p->pm10 == INVALID_U16)  snprintf(pm10, sizeof(pm10), "null");
+    else                         snprintf(pm10, sizeof(pm10), "%u", p->pm10);
+
+    if (p->co2_ppm == INVALID_U16) snprintf(co2, sizeof(co2), "null");
+    else                           snprintf(co2, sizeof(co2), "%u", p->co2_ppm);
+
+    if (p->temp_c_x100 == INVALID_I16) snprintf(temp, sizeof(temp), "null");
+    else                               snprintf(temp, sizeof(temp), "%.2f", p->temp_c_x100 / 100.0);
+
+    if (p->rh_x100 == INVALID_U16) snprintf(rh, sizeof(rh), "null");
+    else                           snprintf(rh, sizeof(rh), "%.2f", p->rh_x100 / 100.0);
+
+    return snprintf(buf, len,
+        "%s{\"uptime_s\":%lu,\"pm2_5\":%s,\"pm10\":%s,\"co2_ppm\":%s,"
+        "\"temp_c\":%s,\"rh_pct\":%s,\"samples\":%u,\"quality\":%u}",
+        first ? "" : ",",
+        (unsigned long)p->uptime_s,
+        pm25, pm10, co2, temp, rh,
+        (unsigned)p->sample_count,
+        (unsigned)p->quality);
+}
+
 static esp_err_t api_history_get(httpd_req_t *req)
 {
     // 默认 60 分钟；参数非法（非数字/0/超范围）也回落到 60。
@@ -304,56 +389,62 @@ static esp_err_t api_history_get(httpd_req_t *req)
         }
     }
 
-    // 60 个点 × 16 字节 ≈ 1KB，放在 HTTP 任务栈上没问题。
-    // 如果以后要一次返回 1440 点，不能把它放大到 23KB 放栈上。
-    aqm_point_t points[60];
-    size_t n = ring_buf_snapshot(points, 60, minutes);
-
-    cJSON *arr = cJSON_CreateArray();
-    if (arr == NULL) {
+    // 1440 个点 × 16B ≈ 23KB，不能放在 HTTP 任务 8KB 的栈上。
+    // 每次请求 malloc/free，避免静态缓冲被并发请求踩踏。
+    aqm_point_t *points = malloc((size_t)minutes * sizeof(aqm_point_t));
+    if (points == NULL) {
         httpd_resp_send_500(req);
         return ESP_FAIL;
     }
 
-    for (size_t i = 0; i < n; i++) {
-        const aqm_point_t *p = &points[i];
-        cJSON *o = cJSON_CreateObject();
-        if (o == NULL) {
-            break;  // 内存不足时返回已经拼好的部分，不让整个请求失败
-        }
-
-        cJSON_AddNumberToObject(o, "uptime_s", p->uptime_s);
-
-        // 哨兵值转 null：前端看到 null 才知道“这一分钟没有有效数据”，
-        // 而不是把 0 当成真实的 PM2.5/CO2。
-        bool pm_ok  = (p->pm2_5 != INVALID_U16);
-        bool co2_ok = (p->co2_ppm != INVALID_U16);
-        bool th_ok  = (p->temp_c_x100 != INVALID_I16);
-
-        add_number_or_null(o, "pm2_5", pm_ok, p->pm2_5);
-        add_number_or_null(o, "pm10", pm_ok, p->pm10);
-        add_number_or_null(o, "co2_ppm", co2_ok, p->co2_ppm);
-        add_number_or_null(o, "temp_c", th_ok, p->temp_c_x100 / 100.0);
-        add_number_or_null(o, "rh_pct", th_ok, p->rh_x100 / 100.0);
-
-        // samples：这一分钟收到多少个 1Hz 包（通常 57-60）
-        // quality：bit0=PM有效, bit1=CO2有效, bit2=温湿度有效
-        cJSON_AddNumberToObject(o, "samples", p->sample_count);
-        cJSON_AddNumberToObject(o, "quality", p->quality);
-
-        cJSON_AddItemToArray(arr, o);
-    }
-
-    char *json = cJSON_PrintUnformatted(arr);
-    cJSON_Delete(arr);
-    if (json == NULL) {
-        httpd_resp_send_500(req);
-        return ESP_FAIL;
-    }
+    size_t n = ring_buf_snapshot(points, minutes, minutes);
 
     httpd_resp_set_type(req, "application/json");
-    esp_err_t err = httpd_resp_send(req, json, HTTPD_RESP_USE_STRLEN);
-    cJSON_free(json);
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+
+    // 分块发送：先 '[', 再每 ~2KB 一块对象, 最后 ']'。
+    // 这样避免一次性拼 100KB+ 的 JSON 字符串，也不会把 23KB 放栈上。
+    esp_err_t err = httpd_resp_send_chunk(req, "[", 1);
+    if (err != ESP_OK) {
+        free(points);
+        return err;
+    }
+
+    char chunk[2048];
+    size_t used = 0;
+    bool first = true;
+
+    for (size_t i = 0; i < n; i++) {
+        char item[192];
+        int item_len = format_point_json(&points[i], item, sizeof(item), first);
+        if (item_len < 0 || (size_t)item_len >= sizeof(item)) {
+            err = ESP_FAIL;
+            break;
+        }
+
+        if (used + (size_t)item_len + 1 > sizeof(chunk)) {
+            err = httpd_resp_send_chunk(req, chunk, used);
+            if (err != ESP_OK) break;
+            used = 0;
+        }
+
+        memcpy(chunk + used, item, (size_t)item_len);
+        used += (size_t)item_len;
+        first = false;
+    }
+
+    if (err == ESP_OK && used > 0) {
+        err = httpd_resp_send_chunk(req, chunk, used);
+    }
+    if (err == ESP_OK) {
+        err = httpd_resp_send_chunk(req, "]", 1);
+    }
+    if (err == ESP_OK) {
+        // NULL/0 表示 chunked 响应结束。
+        err = httpd_resp_send_chunk(req, NULL, 0);
+    }
+
+    free(points);
     return err;
 }
 
@@ -430,7 +521,7 @@ static void start_http_server(void)
     ESP_ERROR_CHECK(httpd_register_uri_handler(server, &history_uri));
 
     ESP_LOGI(TAG, "HTTP 已启动：http://<设备IP>/api/now");
-    ESP_LOGI(TAG, "历史数据：http://<设备IP>/api/history?minutes=60");
+    ESP_LOGI(TAG, "历史数据：http://<设备IP>/api/history?minutes=1440");
 }
 
 void net_server_start(void)
@@ -442,4 +533,5 @@ void net_server_start(void)
     }
 
     start_http_server();
+    start_mdns();   // HTTP 起来后再广播 _http._tcp:80
 }

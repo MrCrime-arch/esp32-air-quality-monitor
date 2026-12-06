@@ -268,9 +268,16 @@ static void ui_display_task(void *pvParameters){
                 }
                 ssd1306_display_text(&dev, 5, line_buf, strlen(line_buf), false);
 
-                //底部提示信息
-                snprintf(line_buf, sizeof(line_buf), "Seq:%-6lu OK   ", pkt.seq);
-                ssd1306_display_text(&dev, 6, line_buf, strlen(line_buf), false); 
+                // 底部提示：开机前 15 秒显示 IP，方便没有串口时找设备；
+                // 之后显示 Seq。128×64 屏一行约 18 个字符，加 "IP:" 前缀会把
+                // 最后一个数字挤出屏幕，所以这里只显示 IP 本身。
+                // 补空格到 19 字符，避免从 IP 切回较短的 Seq 时残留旧字符。
+                if (pkt.timestamp_ms < 15000) {
+                    snprintf(line_buf, sizeof(line_buf), "%-19s", net_server_ip_str());
+                } else {
+                    snprintf(line_buf, sizeof(line_buf), "Seq:%-6lu OK      ", pkt.seq);
+                }
+                ssd1306_display_text(&dev, 6, line_buf, strlen(line_buf), false);
                 xSemaphoreGive(g_i2c_mutex);        //解锁，释放I2C给任务一
             }
             else{

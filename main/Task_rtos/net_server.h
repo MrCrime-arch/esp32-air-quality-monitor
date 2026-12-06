@@ -35,6 +35,14 @@ void net_server_init(void);
 void net_server_update_latest(const sensor_data_t *pkt);
 
 /**
+ * @brief 返回当前 IPv4 字符串（如 "192.168.83.236"）；未连接时 "0.0.0.0"。
+ *
+ * 供 OLED 开机前 15 秒显示，方便没有串口/显示器时找到设备地址。
+ * 返回值指向内部静态缓冲，调用者不要 free/修改。
+ */
+const char *net_server_ip_str(void);
+
+/**
  * @brief 连接 WiFi 并启动 HTTP 服务器。
  *
  * 这是阻塞调用：会等待 WiFi 连接成功或重试耗尽（约几秒到几十秒）。
