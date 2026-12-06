@@ -68,7 +68,9 @@ static void pms_collector_task(void *pvParameters){
         }
         
         // ================= 2. 采集 SHT40 与 SCD40 (共用 I2C 总线锁) =================
-        if(xSemaphoreTake(g_i2c_mutex,pdMS_TO_TICKS(300)) == pdTRUE){
+        // 1000ms 而不是 300ms：开机时 WiFi 初始化/OLED 首屏可能占用总线较久，
+        // 300ms 会让采集任务偶发超时，丢掉一拍温湿度。1s 仍在 1Hz 周期内。
+        if(xSemaphoreTake(g_i2c_mutex,pdMS_TO_TICKS(1000)) == pdTRUE){
             // --- SHT40 采样 ---
             float t = 0.0f, h = 0.0f;
             esp_err_t sht_err = sht40_read_data(&t, &h);

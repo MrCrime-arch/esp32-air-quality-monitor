@@ -51,6 +51,10 @@ static int s_retry_count = 0;
 #define INVALID_U16 0xFFFF
 #define INVALID_I16 INT16_MIN
 
+// ESP-IDF 的 EMBED_TXTFILES("web/index.html") 会把 HTML 嵌进固件，
+// 并生成这个链接符号；TXTFILES 会在末尾补一个 '\0'，所以可以直接当 C 字符串用。
+extern const uint8_t index_html_start[] asm("_binary_index_html_start");
+
 void net_server_init(void)
 {
     s_latest_mutex = xSemaphoreCreateMutex();
@@ -355,6 +359,33 @@ static esp_err_t api_history_get(httpd_req_t *req)
 
 // ======================= HTTP 服务器 =======================
 
+/**
+ * GET /
+ *
+ * 只负责把内嵌的 index.html 发出去；页面自己用 fetch 调
+ * /api/now 和 /api/history。这样 HTML/JS 的改动不需要动 C 代码。
+ */
+static esp_err_t root_get(httpd_req_t *req)
+{
+    httpd_resp_set_type(req, "text/html; charset=utf-8");
+    // 开发期防止浏览器缓存旧页面；改完 HTML 刷新就能看到。
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    return httpd_resp_send(req, (const char *)index_html_start,
+                           HTTPD_RESP_USE_STRLEN);
+}
+
+/**
+ * GET /favicon.ico
+ *
+ * 浏览器打开页面时会自动请求这个地址；不处理的话日志里会刷 404。
+ * 这里返回 204（无内容），不占带宽，也不需要准备图标文件。
+ */
+static esp_err_t favicon_get(httpd_req_t *req)
+{
+    httpd_resp_set_status(req, "204 No Content");
+    return httpd_resp_send(req, NULL, 0);
+}
+
 static void start_http_server(void)
 {
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
@@ -368,6 +399,18 @@ static void start_http_server(void)
         return;
     }
 
+    httpd_uri_t root_uri = {
+        .uri = "/",
+        .method = HTTP_GET,
+        .handler = root_get,
+        .user_ctx = NULL,
+    };
+    httpd_uri_t favicon_uri = {
+        .uri = "/favicon.ico",
+        .method = HTTP_GET,
+        .handler = favicon_get,
+        .user_ctx = NULL,
+    };
     httpd_uri_t now_uri = {
         .uri = "/api/now",
         .method = HTTP_GET,
@@ -381,6 +424,8 @@ static void start_http_server(void)
         .user_ctx = NULL,
     };
 
+    ESP_ERROR_CHECK(httpd_register_uri_handler(server, &root_uri));
+    ESP_ERROR_CHECK(httpd_register_uri_handler(server, &favicon_uri));
     ESP_ERROR_CHECK(httpd_register_uri_handler(server, &now_uri));
     ESP_ERROR_CHECK(httpd_register_uri_handler(server, &history_uri));
 
