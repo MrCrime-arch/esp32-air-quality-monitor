@@ -5,3 +5,6 @@ sdkconfig
 dependencies.lock
 log.main.*.txt
 *.log
+sdkconfig.old
+
+AQM.csv
