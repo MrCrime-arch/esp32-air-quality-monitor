@@ -20,6 +20,7 @@
 #include "app_state.h"
 #include "app_ringbuf.h"
 #include "net_server.h"
+#include "app_mqtt.h"
 
 #define PMS_UART_PORT      UART_NUM_1        //串口1，发送至屏幕
 #define PMS_BAUD_RATE     9600              //PMS_uart波特率
@@ -434,4 +435,8 @@ void app_main(void)
 
     ESP_LOGI(TAG, "M2 系统多任务启动完成");
     net_server_start();   // 连 WiFi + 启动 HTTP；会阻塞等待连接结果
+
+    // MQTT 放在 WiFi 之后启动：broker 不在线只会打日志 + 自动重连，
+    // 采集/聚合/OLED/网页都不受影响。
+    app_mqtt_start();
 }

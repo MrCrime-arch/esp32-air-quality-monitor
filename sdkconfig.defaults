@@ -1,0 +1,15 @@
+# 新克隆仓库时的默认配置（sdkconfig 本身被 .gitignore 忽略）
+#
+# 为什么需要：ESP-IDF 默认的 SINGLE_APP 分区表只给 app 1MB，
+# 加进 esp-mqtt 后 main.bin 约 1.03MB，会直接编译失败
+# （"app partition is too small ... overflow 0x7d40"）。
+# 换成 SINGLE_APP_LARGE 后 app 分区 1.5MB。
+#
+# 注意：OTA 里程碑要改成双 OTA 分区表（ota_0/ota_1 + otadata），
+# 那时再换 CONFIG_PARTITION_TABLE_CUSTOM + 自己的 csv。
+CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE=y
+
+# MQTT（W1）。broker 地址不写在这里：
+# 它是每台机器/每块板子不同的值，走 Kconfig 默认值或 menuconfig 单独配。
+CONFIG_AQM_MQTT_ENABLE=y
+CONFIG_AQM_MQTT_PERIOD_S=30

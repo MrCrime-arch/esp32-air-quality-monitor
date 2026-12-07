@@ -3,3 +3,6 @@ dependencies:
   # ESP-IDF v6 起 mdns 不在核心组件里，需要从组件管理器拉取。
   # 1.15.1 要求 IDF >=5.0，兼容当前的 v6.1.1。
   espressif/mdns: "^1.15.1"
+  # 同理：ESP-MQTT 从 v6.0 起也移出了 IDF 核心，必须走组件管理器。
+  # 1.1.0 支持 IDF >=5.0，配置结构是嵌套的（broker.address.uri / session.last_will）。
+  espressif/mqtt: "^1.1.0"

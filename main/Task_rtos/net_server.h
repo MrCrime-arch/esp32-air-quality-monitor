@@ -35,6 +35,17 @@ void net_server_init(void);
 void net_server_update_latest(const sensor_data_t *pkt);
 
 /**
+ * @brief 取一份“最新一包”的副本。
+ *
+ * 给 MQTT 任务用（HTTP 的 /api/now 也走这里）：内部加锁拷贝，
+ * 调用者拿到的是完整快照，不会被 update_latest 写一半。
+ *
+ * @param out 输出缓冲，不能为 NULL
+ * @return true=至少收到过一包；false=还没有数据（此时 *out 是全 0）
+ */
+bool net_server_get_latest(sensor_data_t *out);
+
+/**
  * @brief 返回当前 IPv4 字符串（如 "192.168.83.236"）；未连接时 "0.0.0.0"。
  *
  * 供 OLED 开机前 15 秒显示，方便没有串口/显示器时找到设备地址。

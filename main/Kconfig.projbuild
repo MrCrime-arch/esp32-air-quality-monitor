@@ -17,3 +17,32 @@ menu "AQM WiFi 配置"
             需要把 net_server.c 里的 threshold.authmode 改成 WIFI_AUTH_WPA3_PSK。
 
 endmenu
+
+menu "AQM MQTT 配置"
+
+    config AQM_MQTT_ENABLE
+        bool "Enable MQTT publish"
+        default y
+        help
+            打开后设备会连 broker 并发布遥测/状态。
+            关掉后固件里只剩一个空实现，采集和网页照常工作。
+
+    config AQM_MQTT_BROKER_URI
+        string "Broker URI"
+        default "mqtt://192.168.83.10:1883"
+        depends on AQM_MQTT_ENABLE
+        help
+            PC 上 Mosquitto 的地址。必须是局域网内可直连的 IPv4。
+            填 http:// 或漏掉端口都会连不上。
+            PC 的 IP 变了（DHCP 续租）就要改这里并重烧。
+
+    config AQM_MQTT_PERIOD_S
+        int "Telemetry period (s)"
+        range 5 300
+        default 30
+        depends on AQM_MQTT_ENABLE
+        help
+            遥测发布周期。演示可改 5s 让曲线动起来；
+            长时间跑用 30s，串口日志和 broker 日志都不至于太吵。
+
+endmenu
